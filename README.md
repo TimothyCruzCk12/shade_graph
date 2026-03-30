@@ -1,8 +1,10 @@
-# Parabola Graphing Interactive
+# Shade Graph Interactive
 
 **Live Site Link:** https://content-interactives.github.io/shade_graph/
 
-A React single-page interactive on a Cartesian grid. Students place a **vertex** and a **second point** (both snapped to integer coordinates); the app draws the unique parabola \(y = a(x-h)^2 + k\) through those constraints, clipped to the viewport with **direction arrows** at the visible endpoints. Multiple parabolas are supported with the same **two-point / one-parabola** rhythm as other interactives in this series; at most **two** completed curves stay visible, with undo/redo over the full point history.
+A React interactive on a Cartesian grid: users draw **one line** through two integer lattice points. The line is extended to the **edges of the SVG viewport** with **arrowheads at both ends** (same visual language as `multi_shade_graph`). After the line is committed, **clicks toggle which side of the line is filled** (light blue half-plane), or clear the fill. A short **midpoint-out** animation runs when the segment is first completed.
+
+This is the **single-line** counterpart to `multi_shade_graph` (two lines → four regions). Here there are only **two** half-planes; shading state is either “none” or “one closed side” identified by the sign of the 2D cross product relative to the directed segment.
 
 ## Tech stack
 
@@ -13,79 +15,77 @@ A React single-page interactive on a Cartesian grid. Students place a **vertex**
 | Styling | Root layout inline; `src/glow.css` for segmented Undo / Redo / Reset |
 | Deploy | `gh-pages` publishing `dist/` |
 
-Production builds assume hosting under **`/parabola_graphing/`** (`vite.config.js` → `base`).
+Production builds assume hosting under **`/shade_graph/`** (`vite.config.js` → `base`).
 
 ## Repository layout
 
 ```
 src/
   main.jsx
-  App.jsx                 # Renders ParabolaGraphing
+  App.jsx
   index.css, App.css
-  glow.css                  # Segmented “glow” buttons
+  glow.css
   components/
-    ParabolaGraphing.jsx    # Grid, parabola geometry, animation, history
+    ShadeGraph.jsx   # Grid, line clip + animation, half-plane fill, history
 ```
 
 ## Coordinate system
 
-- **Logical domain**: \([-10, 10]\) on both axes for **placed** points; ticks match integers in that range.
-- **Canvas**: `500×500` SVG pixels; `PADDING = 40` for the inner plot.
-- **Mapping**: `valueToX` / `valueToY` (y flipped for SVG); `xToValue` / `yToValue` for pointer ↔ model.
-- **Snapping**: Clicks and hover preview use `roundToTick` after clamping to \([-10,10]\).
+- **Logical domain**: \([-10, 10]\) for placed endpoints; integer snap via `roundToTick` after `clamp`.
+- **Canvas**: `500×500` SVG pixels; `PADDING = 40` inner plot.
+- **Mapping**: `valueToX` / `valueToY` (y flipped); `xToValue` / `yToValue` for pointers.
+- **Grid**: Pattern id `grid-shade-graph`, one model unit per `GRID_CELL` (= `scaleX`).
 
-Axis geometry uses `EXTENDED_MIN` / `EXTENDED_MAX` (one unit beyond the labeled range) so arrowheads sit past the outer ticks.
+Axes use `EXTENDED_MIN` / `EXTENDED_MAX` so tick arrows sit one unit past the labeled range.
 
-**Extended value bounds** (`clampExtended`) and **container-aligned value bounds** (`containerMinX` … `containerMaxY`) map the SVG rectangle to model space so parabolic arcs can be clipped to the **top and bottom** of the graph like infinite lines in the line-drawing interactives.
+## Line drawing
 
-## Parabola model
+1. Allowed only while **`historyIndex === 0`** (no completed line in play). Two clicks define `points[0]` and `points[1]` in value space.
+2. **`hoverPreview`** shows the lattice cell under the cursor during placement; hidden while `points.length === 2` (animation) or after `historyIndex >= 1`.
+3. With two points, **`lineProgress`** animates 0 → 1 over **`LINE_ANIMATION_DURATION_MS`** (1500 ms): the drawn segment grows from the **midpoint** toward both **clipped** endpoints (`clipLineToRect` on the full SVG rectangle), with arrows at the moving ends.
+4. On completion, `{ p1, p2 }` is appended to **`history`** at the current `historyIndexRef`, **`historyIndex`** increments (capped by **`MAX_UNDO`** for the index math), **`points`** clears, and **`shadingHistory`** resets to **`[null]`** with **`shadingIndex`** 0.
 
-For vertex \((h,k)\) and second point \((x_2, y_2)\):
+ **`MAX_LINES = 1`**: `completedLines` is derived from `history.slice(0, historyIndex).slice(-MAX_LINES)` (and a temporary “show fewer while animating” branch shared with the two-line variant). In normal use only one segment is current.
 
-\[
-a = \frac{y_2 - k}{(x_2 - h)^2}
-\]
+## Half-plane shading
 
-If \(|x_2 - h| < \) **`MIN_DX`** (0.5), the parabola is not constructed (avoids division by zero and near-degenerate width).
+After **`historyIndex >= 1`** (and `history` non-empty), **plane clicks** do not add points. Instead:
 
-## `parabolaPathAndArrows(h, k, a)`
+1. Map click to SVG \((px, py)\).
+2. Build the segment in SVG from `valueToX` / `valueToY` of `seg.p1`, `seg.p2`.
+3. `cross = dx * (pt.y - y1) - dy * (pt.x - x1)`. If \(|cross| < 10^{-6}\), ignore (on the line).
+4. `side = cross > 0 ? 1 : -1`.
+5. Compare to **`shadingHistory[shadingIndex]`** (`null`, `1`, or `-1`). If the click side equals the current shade, the new value is **`null`** (clear); otherwise **`side`** (switch or first fill).
+6. Push onto **`shadingHistory`** (trim to **`MAX_UNDO`** entries) and advance **`shadingIndex`**.
 
-Pure helper (value-space coefficients → SVG). Responsibilities:
+**Rendering**: `getHalfPlanePolygon(x1, y1, x2, y2, filledSide > 0)` intersects the chosen closed half-plane with the canvas rectangle (polygon clip walk). Fill `#a8d4f0` at 50% opacity.
 
-1. **Left / right branches** (`pathDLeft`, `pathDRight`): March from the vertex toward `containerMinX` and `containerMaxX`. If \(y(x)\) exits the vertical container band \([y_{\min}, y_{\max}]\) in value space, the path **stops at the analytic intersection** with \(y = y_{\text{bound}}\) (using \((y_{\text{bound}} - k)/a\) and \(\sqrt{\cdot}\) with correct branch left/right of \(h\)), so the curve does not flatten along the clipping edge incorrectly.
-2. **Full path** (`pathD`): Used for the **ghost** preview; scans \(x\) with `PARABOLA_SAMPLES` segments, emitting `M`/`L` chains only while \(y\) is inside the vertical band, optionally closing partial spans at boundaries (supports re-entry if the parabola dipped out and back in within the horizontal window).
-3. **Arrows**: Placed at the **actual** left/right stop points. Tangent in value space is \((1, 2a(x-h))\); `arrowDirFromTangent` maps that through `scaleX` / `scaleY` (with y negated) to a unit direction in SVG for `arrowPoints`.
+Pure helpers **`clipLineToRect`**, **`orderEndpointsByPoints`**, **`arrowPoints`**, **`getHalfPlanePolygon`** live in `ShadeGraph.jsx`.
 
-Rendering uses two `<path>` elements (left and right of the vertex) so **stroke-dash animation** can run per branch.
+## State summary
 
-## Interaction flow
+| State | Role |
+|--------|------|
+| `history` | Completed segments `[{ p1, p2 }, ...]` |
+| `historyIndex` | 0 = drawing phase; ≥1 = line committed, shading mode |
+| `points` | In-flight segment (0–2) during first line |
+| `lineProgress` | Animation 0…1 |
+| `hoverPreview` | Lattice hover during drawing only |
+| `shadingHistory` | Stack of `null \| 1 \| -1` |
+| `shadingIndex` | Current shade step |
+| `showHistoryGlow` | Orbit animation on controls (`hide-orbit` when false) |
 
-1. **Click** trims any redo tail, appends a snapped point, and increments `historyIndex`. On each render, **current** points are `pointsHistory.slice(0, historyIndex)` (same undo/redo pattern as `CircleDrawing`).
-2. **Odd** count → only the **vertex** is fixed for the in-progress parabola; **ghost** shows the curve through vertex + **hover** lattice point (dashed, semi-transparent), using `parabolaPathAndArrows` on the ghost `pathD`.
-3. **Even** count ≥ 2 → a parabola **completes**; `animatingParabolaIndex` is set to `nextIndex/2 - 1` and `requestAnimationFrame` drives `parabolaProgress` over **`PARABOLA_ANIMATION_DURATION_MS`** (1500 ms).
-4. **While animating**, clicks are ignored.
+## Undo / redo / reset
 
-**Animation rendering**: For the active parabola, each branch path sets `pathLength={1}`, `strokeDasharray={1}`, `strokeDashoffset={1 - parabolaProgress}` so the stroke **grows** from the vertex outward. Arrow polygons appear only when **`parabolaProgress >= 1`**.
+- **Undo**: If still placing first line (`historyIndex === 0` and `points.length > 0`), pop last point. Else if line exists and **`shadingIndex > 0`**, step shading back. Else if **`historyIndex > 0`**, restore **`points = [seg.p1]`**, decrement **`historyIndex`**, reset **`shadingIndex`** to 0 (line undone but first point kept for redraw).
+- **Redo**: If **`historyIndex === 0`** and **`history.length > 0`**, increment index (restore committed line). If line exists and more shading steps exist, **`shadingIndex++`**.
+- **Reset**: Clear history, indices, points, animation, shading stack.
 
-## Visibility window
+Buttons **`stopPropagation()`** so they do not count as plane clicks.
 
-- **`MAX_PARABOLAS = 2`**. `visibleParabolasFull` holds up to two non-animating parabolas; while one is animating, only **`MAX_PARABOLAS - 1`** full curves show alongside the animating one (mirrors `CircleDrawing` / `TwoPointDrawing` behavior).
-- `visiblePointStartIndex` / `visibleParabolaStart` hide markers for parabolas that scrolled off the visual window when more than two exist in history.
+## Accessibility and input
 
-## History: undo / redo / reset
-
-Standard **array + index** pattern:
-
-- `pointsHistory` holds all placed points; `historyIndex` is how many are active.
-- **Undo** decrements `historyIndex`; if that cancels the second point of the animating parabola, animation state clears.
-- **Redo** increments up to `pointsHistory.length` without discarding the tail.
-- **Reset** clears history, index, progress, and animation.
-
-Buttons use `stopPropagation()` so they do not place points.
-
-## Accessibility
-
-Root: `role="application"`, `aria-label="Parabola graphing coordinate plane"`, `tabIndex={0}`. SVG is non-interceptive (`pointerEvents: 'none'`); the wrapper `div` receives clicks.
+Root uses **`role="button"`** and **`tabIndex={0}`**. Cursor **`crosshair`** while drawing, **`pointer`** after the line exists. SVG **`pointerEvents: 'none'`**; hits target the wrapper `div`.
 
 ## Scripts
 
@@ -96,13 +96,21 @@ Root: `role="application"`, `aria-label="Parabola graphing coordinate plane"`, `
 | `npm run preview` | Serve `dist/` locally |
 | `npm run deploy` | Build then `gh-pages -d dist` |
 
-GitHub Pages project URL pattern: `https://<user>.github.io/parabola_graphing/` to match `base`.
+GitHub Pages URL pattern: `https://<user>.github.io/shade_graph/` to match `base`.
 
 ## Tunables
 
-Constants at the top of `src/components/ParabolaGraphing.jsx`:
+Top of `src/components/ShadeGraph.jsx`:
 
 - `MIN` / `MAX`, `WIDTH` / `HEIGHT` / `PADDING`
-- `MAX_PARABOLAS`, `MIN_DX`, `PARABOLA_SAMPLES`, `PARABOLA_ANIMATION_DURATION_MS`, `PARABOLA_ARROW_SIZE`, `POINT_RADIUS`
+- `MAX_LINES` (1), `MAX_UNDO` (9)
+- `LINE_ANIMATION_DURATION_MS`, `LINE_ARROW_SIZE`, `POINT_RADIUS`
 
-Clip path `plot-clip-parabola` keeps strokes inside the plot rectangle.
+## Relation to `multi_shade_graph`
+
+| | `shade_graph` | `multi_shade_graph` |
+|---|----------------|---------------------|
+| Lines | 1 | 2 |
+| Regions | 2 half-planes | 4 (pair of half-planes) |
+| Shading state | `null \| ±1` | `string[]` of `"side1,side2"` keys |
+| Geometry | `getHalfPlanePolygon` only | Half-plane + `clipPolygonToHalfPlane` + `getRegionPolygon` |
